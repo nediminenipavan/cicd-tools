@@ -1,0 +1,119 @@
+📌 Root Cause Analysis (RCA)
+Incident: SSH & Jenkins Agent Connectivity Failure on RHEL 9 Production Server
+Environment: Production
+Severity: High (Operational access lost)
+Impact Window: <insert time window>
+________________________________________
+1️⃣ Incident Summary
+Production servers running RHEL 9 became inaccessible via SSH, and Jenkins agents lost connectivity immediately after a routine package installation as part of automated bootstrap/user-data execution.
+Although the AMI was unchanged, the system pulled newer packages from live repositories, resulting in a cryptographic library mismatch that broke OpenSSH functionality.
+________________________________________
+2️⃣ Customer / Business Impact
+•	❌ SSH access to production instances was disrupted
+•	❌ Jenkins agents were disconnected, causing CI/CD pipeline failures
+•	❌ Manual intervention was required via console-level access
+•	⚠️ Increased operational risk during the outage window
+________________________________________
+3️⃣ Timeline (High Level)
+Time	Event
+T0	Instance launched using existing AMI
+T0 + X	User-data executed dnf module enable nodejs:20
+T0 + X	NodeJS dependency upgraded OpenSSL packages
+T0 + X	OpenSSH remained compiled against older OpenSSL
+T0 + X	SSH connections became unstable / failed
+T0 + Y	Issue identified via sshd -t and journal logs
+________________________________________
+4️⃣ Technical Root Cause (What happened)
+Primary Root Cause
+A version mismatch between OpenSSL and OpenSSH occurred due to a partial dependency upgrade:
+OpenSSL version mismatch.
+Built against 30000070 (OpenSSL 3.0.7)
+Running with 30500010 (OpenSSL 3.5.1)
+•	Installing NodeJS 20 pulled OpenSSL 3.5.1 (el9_7) as a dependency
+•	OpenSSH packages were not upgraded at the same time
+•	sshd binary was still linked against OpenSSL 3.0.7
+•	This caused runtime cryptographic failures, even though sshd showed as “running”
+________________________________________
+5️⃣ Why this happened (Why now, despite same AMI)
+Key contributing factors:
+1.	Live RHEL repositories advanced
+o	NodeJS module pulled EL 9.7 packages
+o	Previously, EL 9.3 content was being installed
+2.	AMI immutability misconception
+o	AMI guarantees initial package state only
+o	Any dnf install pulls from current repo state
+3.	Partial upgrade behavior of DNF
+o	Dependencies (openssl) upgraded
+o	Dependent services (openssh) not automatically rebuilt/upgraded
+4.	Lack of post-install validation
+o	sshd -t was not validated after crypto library changes
+________________________________________
+6️⃣ Detection & Evidence
+The issue was conclusively identified using:
+sshd -t
+journalctl -u sshd
+Observed error:
+OpenSSL version mismatch. Built against 30000070, you have 30500010
+This confirmed a binary ↔ library ABI incompatibility.
+________________________________________
+7️⃣ Immediate Resolution
+1.	Upgraded OpenSSH packages to match the new OpenSSL version:
+2.	dnf update -y openssh openssh-server openssh-clients
+3.	Validated configuration:
+4.	sshd -t
+5.	Restarted SSH service:
+6.	systemctl restart sshd
+SSH connectivity was restored successfully.
+________________________________________
+8️⃣ Permanent Corrective Actions (Long-Term Fix)
+1️⃣ Package Consistency Enforcement
+•	Always upgrade OpenSSH whenever OpenSSL is upgraded:
+•	dnf update -y openssl\* openssh\*
+•	sshd -t
+________________________________________
+2️⃣ Move to Immutable / Golden AMI Model
+•	Pre-bake Java, NodeJS, Docker into AMIs using Packer
+•	Keep production user-data minimal
+•	Avoid runtime crypto or OS-level changes
+________________________________________
+3️⃣ Fail-Fast Automation
+Add strict validation to automation scripts:
+set -euo pipefail
+sshd -t || exit 1
+________________________________________
+4️⃣ Repository Control
+•	Pin RHEL minor versions (e.g., EL9.3 / EL9.5)
+•	Use repo snapshots or internal mirrors
+•	Avoid unintentional minor-release jumps in PROD
+________________________________________
+5️⃣ Break-Glass Access
+•	Enable EC2 Serial Console / SSM access
+•	Ensure emergency access even if SSH fails
+________________________________________
+9️⃣ Preventive Measures (Future Prevention)
+Risk	Prevention
+Crypto dependency mismatch	Upgrade OpenSSH with OpenSSL
+Repo drift	Use pinned/snapshot repos
+Bootstrap failures	Avoid heavy user-data logic
+Silent failures	Enable verbose logging + fail-fast
+Production lockout	Maintain break-glass access
+________________________________________
+🔟 Lessons Learned
+1.	AMI immutability ≠ runtime immutability
+2.	Crypto library upgrades are high-risk changes
+3.	sshd can “run” while still being broken
+4.	sshd -t is a mandatory health check
+5.	User-data is not a safe place for OS upgrades
+6.	Production systems must not depend on live repos
+________________________________________
+1️⃣1️⃣ Action Items
+•	Implement OpenSSL/OpenSSH upgrade guardrails
+•	Introduce golden AMI pipeline
+•	Lock RHEL repo versions in PROD
+•	Add SSH health checks post-install
+•	Review all bootstrap scripts
+________________________________________
+✅ Final Statement
+This incident was caused by uncontrolled dependency upgrades from live repositories, resulting in a cryptographic compatibility issue between OpenSSL and OpenSSH.
+The issue is now fully understood, resolved, and mitigated with permanent preventive controls.
+
